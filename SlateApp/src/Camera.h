@@ -1,5 +1,8 @@
 #pragma once
 
+// Vulkan
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE
+#define GLM_FORCE_RIGHT_HANDED
 #include <glm/glm.hpp>
 #include <vector>
 
@@ -45,4 +48,12 @@ private:
 	glm::vec2 m_LastMousePosition{ 0.0f, 0.0f };
 
 	uint32_t m_ViewportWidth = 0, m_ViewportHeight = 0;
+};
+
+struct GPUCamera
+{
+	glm::mat4 InverseProjection{ 1.0f };
+	glm::mat4 InverseView{ 1.0f };
+	glm::vec3 Position{ 0.0f };
+	int FrameIndex{ 1 };
 };

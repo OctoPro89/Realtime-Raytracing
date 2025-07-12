@@ -711,24 +711,42 @@ namespace Slate {
 	VkCommandBuffer Application::GetCommandBuffer(bool begin)
 	{
 		ImGui_ImplVulkanH_Window* wd = &g_MainWindowData;
+		auto& frameCmdBuffers = s_AllocatedCommandBuffers[wd->FrameIndex];
 
-		// Use any command queue
-		VkCommandPool command_pool = wd->Frames[wd->FrameIndex].CommandPool;
+		VkCommandBuffer command_buffer;
 
-		VkCommandBufferAllocateInfo cmdBufAllocateInfo = {};
-		cmdBufAllocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		cmdBufAllocateInfo.commandPool = command_pool;
-		cmdBufAllocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		cmdBufAllocateInfo.commandBufferCount = 1;
+		if (frameCmdBuffers.empty())
+		{
+			VkCommandPool command_pool = wd->Frames[wd->FrameIndex].CommandPool;
 
-		VkCommandBuffer& command_buffer = s_AllocatedCommandBuffers[wd->FrameIndex].emplace_back();
-		auto err = vkAllocateCommandBuffers(g_Device, &cmdBufAllocateInfo, &command_buffer);
+			VkCommandBufferAllocateInfo cmdBufAllocateInfo = {};
+			cmdBufAllocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+			cmdBufAllocateInfo.commandPool = command_pool;
+			cmdBufAllocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+			cmdBufAllocateInfo.commandBufferCount = 1;
 
-		VkCommandBufferBeginInfo begin_info = {};
-		begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-		begin_info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-		err = vkBeginCommandBuffer(command_buffer, &begin_info);
-		check_vk_result(err);
+			VkCommandBuffer newCmdBuffer;
+			auto err = vkAllocateCommandBuffers(g_Device, &cmdBufAllocateInfo, &newCmdBuffer);
+			check_vk_result(err);
+
+			frameCmdBuffers.push_back(newCmdBuffer);
+			command_buffer = newCmdBuffer;
+		}
+		else
+		{
+			command_buffer = frameCmdBuffers.back();
+		}
+
+		if (begin)
+		{
+			vkResetCommandBuffer(command_buffer, 0);
+
+			VkCommandBufferBeginInfo begin_info = {};
+			begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+			begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+			auto err = vkBeginCommandBuffer(command_buffer, &begin_info);
+			check_vk_result(err);
+		}
 
 		return command_buffer;
 	}
@@ -761,10 +779,8 @@ namespace Slate {
 		vkDestroyFence(g_Device, fence, nullptr);
 	}
 
-
 	void Application::SubmitResourceFree(std::function<void()>&& func)
 	{
 		s_ResourceFreeQueue[s_CurrentFrameIndex].emplace_back(func);
 	}
-
 }

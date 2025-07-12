@@ -1,6 +1,7 @@
 #pragma once
 
-#include "Slate/Image.h"
+#include <Slate/Image.h>
+#include <Slate/Application.h>
 
 #include <memory>
 #include <glm/glm.hpp>
@@ -18,8 +19,19 @@ public:
 		bool SlowRandom = true;
 	};
 public:
-	Renderer() = default;
+	Renderer(const Scene* active_scene) : m_ActiveScene(active_scene) {}
+	
+	inline void Shutdown()
+	{
+		auto device = Slate::Application::GetDevice();
 
+		vkDeviceWaitIdle(device);
+
+		CleanupDescriptorResources();
+		CleanupPipelines();
+	}
+
+	void UploadBuffers();
 	void OnResize(u32 width, u32 height);
 	void Render(const Scene& scene, const Camera& camera);
 
@@ -37,22 +49,42 @@ private:
 		int ObjectIndex;
 	};
 
-	glm::vec4 PerPixel(uint32_t x, uint32_t y); // RayGen
-
-	HitPayload TraceRay(const Ray& ray);
-	HitPayload ClosestHit(const Ray& ray, float hitDistance, int objectIndex);
-	HitPayload Miss(const Ray& ray);
+	void CreateComputePipeline();
+	void CreateDescriptorResources();
+	void DispatchCompute(VkCommandBuffer cmd);
+	void CleanupDescriptorResources();
+	void CleanupPipelines() const;
+	void CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,
+		VkBuffer& buffer, VkDeviceMemory& bufferMemory);
+	void CleanupBuffers() const;
 private:
 	std::shared_ptr<Slate::Image> m_FinalImage;
+	std::shared_ptr<Slate::Image> m_AccumImage;
 	Settings m_Settings;
-
-	std::vector<u32> m_ImageHorizontalIter, m_ImageVerticalIter;
 
 	const Scene* m_ActiveScene = nullptr;
 	const Camera* m_ActiveCamera = nullptr;
 
-	u32* m_ImageData = nullptr;
-	glm::vec4* m_AccumulationData = nullptr;
+	// Vulkan core
+	VkPipeline m_ComputePipeline = VK_NULL_HANDLE;
+	VkPipelineLayout m_ComputePipelineLayout = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_DescriptorSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool m_DescriptorPool = VK_NULL_HANDLE;
+	VkDescriptorSet m_DescriptorSet = VK_NULL_HANDLE;
+
+	VkImageLayout m_OutputImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+	VkBuffer m_SphereBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory m_SphereBufferMemory = VK_NULL_HANDLE;
+
+	VkBuffer m_MaterialBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory m_MaterialBufferMemory = VK_NULL_HANDLE;
+
+	VkBuffer m_CameraBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory m_CameraBufferMemory = VK_NULL_HANDLE;
+
+	VkBuffer m_SettingsBuffer = VK_NULL_HANDLE;
+	VkDeviceMemory m_SettingsBufferMemory = VK_NULL_HANDLE;
 
 	u32 m_FrameIndex = 1;
 };

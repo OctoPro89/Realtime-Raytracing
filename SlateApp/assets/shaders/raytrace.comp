@@ -1,0 +1,230 @@
+#version 450
+
+// Change this and "groupCountX" and "groupCountY" in Renderer.cpp based on your GPU for max performance
+layout(local_size_x = 16, local_size_y = 16) in;
+
+struct Ray {
+    vec3 Origin;
+    vec3 Direction;
+	int _pad[2];
+};
+
+struct Sphere {
+    vec3 Position;
+    float Radius;
+    int MaterialIndex;
+	int _pad[3];
+};
+
+struct Material {
+    vec3 Albedo;
+    float _pad0;
+
+    float Roughness;
+    float Metallic;
+    vec2 _pad1;
+
+    vec3 EmissionColor;
+    float _pad2;
+
+    float EmissionPower;
+    int _pad3[3];
+};
+
+struct HitPayload
+{
+	float HitDistance;
+	vec3 WorldPosition;
+	vec3 WorldNormal;
+	int ObjectIndex;
+};
+
+layout(binding = 0, rgba8) uniform image2D u_OutputImage;
+
+layout(binding = 1) buffer Spheres {
+    Sphere spheres[];
+};
+
+layout(binding = 2) buffer Materials {
+    Material materials[];
+};
+
+layout(binding = 3) uniform Camera {
+    mat4 u_InvProjection;
+    mat4 u_InvView;
+    vec3 u_CameraPosition;
+    int u_FrameIndex;
+};
+
+layout(binding = 4) uniform Settings {
+    int Accumulate;
+    int SlowRandom;
+} u_Settings;
+
+layout(binding = 5, rgba32f) uniform image2D u_AccumulationImage;
+
+uint PCG_Hash(uint v) {
+	uint state = v * 747796405u + 2891336453u;
+	uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
+}
+
+float RandomFloat(inout uint seed) {
+    seed = PCG_Hash(seed);
+    return float(seed) / 4294967295.0;
+}
+
+vec3 FastInUnitSphere(inout uint seed) {
+    return normalize(vec3(
+        RandomFloat(seed) * 2.0 - 1.0,
+        RandomFloat(seed) * 2.0 - 1.0,
+        RandomFloat(seed) * 2.0 - 1.0
+    ));
+}
+
+HitPayload ClosestHit(Ray ray, float hitDistance, int objectIndex)
+{
+	HitPayload payload;
+	payload.HitDistance = hitDistance;
+	payload.ObjectIndex = objectIndex;
+
+	Sphere closestSphere = spheres[objectIndex];
+
+	vec3 origin = ray.Origin - closestSphere.Position;
+	payload.WorldPosition = origin + ray.Direction * hitDistance;
+	payload.WorldNormal = normalize(payload.WorldPosition);
+
+	payload.WorldPosition += closestSphere.Position;
+
+	return payload;
+}
+
+HitPayload Miss(Ray ray)
+{
+	HitPayload payload;
+	payload.HitDistance = -1.0;
+	return payload;
+}
+
+HitPayload TraceRay(Ray ray)
+{
+	// (bx^2 + by^2)t^2 + (2(axbx + ayby))t + (ax^2 + ay^2 - r^2) = 0
+	// where
+	// a = ray origin
+	// b = ray direction
+	// r = radius
+	// t = hit distance
+
+	int closestSphere = -1;
+	float hitDistance = 1e20;
+	for (int i = 0; i < 3; i++)
+	{
+		Sphere sphere = spheres[i];
+		vec3 origin = ray.Origin - sphere.Position;
+
+		float a = dot(ray.Direction, ray.Direction);
+		float b = 2.0 * dot(origin, ray.Direction);
+		float c = dot(origin, origin) - sphere.Radius * sphere.Radius;
+
+		// Quadratic forumula discriminant:
+		// b^2 - 4ac
+
+		float discriminant = b * b - 4.0 * a * c;
+		if (discriminant < 0.0)
+			continue;
+
+		// Quadratic formula:
+		// (-b +- sqrt(discriminant)) / 2a
+
+		// float t0 = (-b + sqrt(discriminant)) / (2.0 * a); // Second hit distance (currently unused)
+		float closestT = (-b - sqrt(discriminant)) / (2.0 * a);
+		if (closestT > 0.0 && closestT < hitDistance)
+		{
+			hitDistance = closestT;
+			closestSphere = int(i);
+		}
+	}
+
+	if (closestSphere < 0)
+		return Miss(ray);
+
+	return ClosestHit(ray, hitDistance, closestSphere);
+}
+
+Ray GenerateRay(uint x, uint y, uint width, uint height)
+{
+	vec2 coord = { float(x) / width, float(y) / float(height) };
+	coord = coord * 2.0 - 1.0; // -1 -> 1
+
+	vec4 target = u_InvProjection * vec4(coord.x, coord.y, 1, 1);
+	vec3 rayDirection = vec3(u_InvView * vec4(normalize(vec3(target) / target.w), 0)); // World space
+	Ray r;
+	r.Origin = u_CameraPosition;
+	r.Direction = rayDirection;
+	return r;
+}
+
+vec4 PerPixel(uint x, uint y, uint width, uint height)
+{
+	Ray ray = GenerateRay(x, y, width, height);
+
+	vec3 light = vec3(0.0);
+	vec3 contribution = vec3(1.0);
+
+	uint seed = x + y * width;
+	seed *= u_FrameIndex;
+
+	int bounces = 5;
+	for (int i = 0; i < bounces; i++)
+	{
+		seed += i;
+
+		HitPayload payload = TraceRay(ray);
+		if (payload.HitDistance < 0.0)
+		{
+			vec3 skyColor = vec3(0.6, 0.7, 0.9);
+			light += skyColor * contribution;
+			break;
+		}
+
+		Sphere sphere = spheres[payload.ObjectIndex];
+		Material material = materials[sphere.MaterialIndex];
+
+		contribution *= material.Albedo;
+		light += (material.EmissionColor * material.EmissionPower);
+
+		ray.Origin = payload.WorldPosition + payload.WorldNormal * 0.0001;
+		ray.Direction = normalize(payload.WorldNormal + FastInUnitSphere(seed));
+	}
+
+	return vec4(light, 1.0);
+}
+
+void main()
+{
+    uvec2 coord = gl_GlobalInvocationID.xy;
+	ivec2 icoord = ivec2(coord);
+    uvec2 imageSize = imageSize(u_OutputImage);
+
+    if (coord.x >= imageSize.x || coord.y >= imageSize.y)
+        return;
+
+    if (u_FrameIndex == 1)
+    {
+        // Clear accumulation only on first frame
+        imageStore(u_AccumulationImage, icoord, vec4(0.0));
+    }
+
+    vec4 color = PerPixel(coord.x, coord.y, imageSize.x, imageSize.y);
+
+    // Accumulate (as raw sum, not average)
+    vec4 currentAccum = imageLoad(u_AccumulationImage, icoord);
+    imageStore(u_AccumulationImage, icoord, currentAccum + color);
+
+    // Read sum and divide once to get average
+    vec4 accumulatedColor = imageLoad(u_AccumulationImage, icoord);
+    accumulatedColor /= float(u_FrameIndex);
+
+    accumulatedColor = clamp(accumulatedColor, vec4(0.0), vec4(1.0));
+    imageStore(u_OutputImage, icoord, accumulatedColor);
+}

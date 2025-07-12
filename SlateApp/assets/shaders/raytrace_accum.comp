@@ -1,0 +1,164 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+struct Ray {
+    vec3 Origin;
+    vec3 Direction;
+};
+
+struct Sphere {
+    vec3 Position;
+    float Radius;
+    int MaterialIndex;
+};
+
+struct Material {
+    vec3 Albedo;
+    float Roughness;
+    float Metallic;
+    vec3 EmissionColor;
+    float EmissionPower;
+};
+
+layout(binding = 0, rgba32f) uniform image2D u_OutputImage;
+
+layout(binding = 1) buffer Spheres {
+    Sphere spheres[];
+};
+
+layout(binding = 2) buffer Materials {
+    Material materials[];
+};
+
+layout(binding = 3) uniform Camera {
+    mat4 u_InvProjection;
+    mat4 u_InvView;
+    vec3 u_CameraPosition;
+    int u_FrameIndex;
+};
+
+layout(binding = 4) uniform Settings {
+    int Accumulate;
+    int SlowRandom;
+} u_Settings;
+
+layout(binding = 5, rgba32f) uniform image2D u_AccumImage;
+
+// PCG-style random number generator
+uint pcg_hash(uint input) {
+    uint state = input * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22) ^ word;
+}
+
+float rand(inout uint seed) {
+    seed = pcg_hash(seed);
+    return float(seed) / float(0xFFFFFFFFu);
+}
+
+vec3 random_in_unit_sphere(inout uint seed) {
+    vec3 p;
+    do {
+        p = vec3(rand(seed) * 2.0 - 1.0, rand(seed) * 2.0 - 1.0, rand(seed) * 2.0 - 1.0);
+    } while (length(p) >= 1.0);
+    return p;
+}
+
+Ray GenerateRay(uvec2 pixelCoord, uvec2 imageSize) {
+    vec2 uv = (vec2(pixelCoord) + vec2(0.5)) / vec2(imageSize) * 2.0 - 1.0;
+    vec4 target = u_InvProjection * vec4(uv, 1.0, 1.0);
+    vec4 rayDirView = vec4(normalize(target.xyz), 0.0);
+    vec3 worldRayDir = (u_InvView * rayDirView).xyz;
+
+    Ray ray;
+    ray.Origin = u_CameraPosition;
+    ray.Direction = normalize(worldRayDir);
+    return ray;
+}
+
+bool HitSphere(Ray ray, Sphere sphere, out float t) {
+    vec3 oc = ray.Origin - sphere.Position;
+    float a = dot(ray.Direction, ray.Direction);
+    float b = 2.0 * dot(oc, ray.Direction);
+    float c = dot(oc, oc) - sphere.Radius * sphere.Radius;
+    float discriminant = b*b - 4*a*c;
+
+    if (discriminant < 0.0)
+        return false;
+
+    float sqrtD = sqrt(discriminant);
+    float t0 = (-b - sqrtD) / (2.0 * a);
+    float t1 = (-b + sqrtD) / (2.0 * a);
+    t = (t0 > 0.001) ? t0 : ((t1 > 0.001) ? t1 : -1.0);
+    return t > 0.0;
+}
+
+vec4 TracePath(Ray ray, inout uint seed) {
+    vec3 light = vec3(0.0);
+    vec3 contribution = vec3(1.0);
+
+    const int bounces = 5;
+
+    for (int bounce = 0; bounce < bounces; bounce++) {
+        float closestT = 1e20;
+        int hitIndex = -1;
+
+        for (int i = 0; i < spheres.length(); i++) {
+            float t;
+            if (HitSphere(ray, spheres[i], t) && t < closestT) {
+                closestT = t;
+                hitIndex = i;
+            }
+        }
+
+        if (hitIndex == -1)
+            break;
+
+        Sphere hitSphere = spheres[hitIndex];
+        Material mat = materials[hitSphere.MaterialIndex];
+
+        vec3 hitPoint = ray.Origin + ray.Direction * closestT;
+        vec3 normal = normalize(hitPoint - hitSphere.Position);
+
+        // Add emission
+        light += mat.EmissionColor * mat.EmissionPower * contribution;
+
+        // Attenuate by albedo
+        contribution *= mat.Albedo;
+
+        // Next ray
+        vec3 randDir;
+        if (u_Settings.SlowRandom != 0)
+            randDir = normalize(normal + random_in_unit_sphere(seed));
+        else
+            randDir = normalize(normal + random_in_unit_sphere(seed)); // same for now
+
+        ray.Origin = hitPoint + normal * 0.0001; // avoid self-intersection
+        ray.Direction = randDir;
+    }
+
+    return vec4(light, 1.0);
+}
+
+void main() {
+    uvec2 pixelCoord = gl_GlobalInvocationID.xy;
+    uvec2 imageSize = imageSize(u_OutputImage);
+
+    if (pixelCoord.x >= imageSize.x || pixelCoord.y >= imageSize.y)
+        return;
+
+    uint seed = pixelCoord.x + pixelCoord.y * imageSize.x;
+    seed *= uint(u_FrameIndex);
+
+    Ray ray = GenerateRay(pixelCoord, imageSize);
+    vec4 color = TracePath(ray, seed);
+
+    if (u_Settings.Accumulate != 0 && u_FrameIndex > 1) {
+        vec4 previous = imageLoad(u_AccumImage, ivec2(pixelCoord));
+        color = mix(previous, color, 1.0 / float(u_FrameIndex));
+    }
+
+    imageStore(u_OutputImage, ivec2(pixelCoord), color);
+    imageStore(u_AccumImage, ivec2(pixelCoord), color); // Update accumulation buffer
+}

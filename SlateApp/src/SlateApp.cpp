@@ -6,6 +6,9 @@
 #include "Renderer.h"
 #include "Camera.h"
 
+// Vulkan
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE
+#define GLM_FORCE_RIGHT_HANDED
 #include <glm/gtc/type_ptr.hpp>
 
 using namespace Slate;
@@ -13,7 +16,7 @@ using namespace Slate;
 class ExampleLayer : public Slate::Layer
 {
 public:
-	ExampleLayer() : m_Camera(45.0f, 0.1f, 100.0f)
+	ExampleLayer() : m_Camera(45.0f, 0.1f, 100.0f), m_Renderer(Renderer(&m_Scene))
 	{
 		Material& pinkSphere = m_Scene.Materials.emplace_back();
 		pinkSphere.Albedo = { 1.0f, 0.0f, 1.0f };
@@ -30,7 +33,7 @@ public:
 		orangeSphere.EmissionPower = 2.0f;
 
 		{
-			Sphere sphere;
+			Sphere sphere{};
 			sphere.Position = { 0.0f, 0.0f, 0.0f };
 			sphere.Radius = 1.0f;
 			sphere.MaterialIndex = 0;
@@ -38,7 +41,7 @@ public:
 		}
 
 		{
-			Sphere sphere;
+			Sphere sphere{};
 			sphere.Position = { 2.0f, 0.0f, 0.0f };
 			sphere.Radius = 1.0f;
 			sphere.MaterialIndex = 2;
@@ -46,7 +49,7 @@ public:
 		}
 
 		{
-			Sphere sphere;
+			Sphere sphere{};
 			sphere.Position = { 0.0f, -101.0f, 0.0f };
 			sphere.Radius = 100.0f;
 			sphere.MaterialIndex = 1;
@@ -58,6 +61,16 @@ public:
 	{
 		if (m_Camera.OnUpdate(ts))
 			m_Renderer.ResetFrameIndex();
+	}
+
+	virtual void OnAttach() override
+	{
+		m_Renderer.OnResize(1, 1);
+	}
+
+	virtual void OnDetach() override
+	{
+		m_Renderer.Shutdown();
 	}
 
 	virtual void OnUIRender() override
@@ -80,27 +93,37 @@ public:
 			}
 		}
 
-		ImGui::Checkbox("Accumulate", &m_Renderer.GetSettings().Accumulate);
+		if (ImGui::Checkbox("Accumulate", &m_Renderer.GetSettings().Accumulate))
+		{
+			m_Renderer.ResetFrameIndex();
+		}
 
 		if (ImGui::IsItemHovered())
 		{
 			ImGui::SetTooltip("Accumulates pixels over time to create an image");
 		}
 
-		ImGui::Checkbox("Slow Random", &m_Renderer.GetSettings().SlowRandom);
+		if (ImGui::Button("Upload Buffers"))
+		{
+			m_Renderer.UploadBuffers();
+		}
 
 		if (ImGui::IsItemHovered())
 		{
-			ImGui::SetTooltip("Slow Random is much slower, but is unpredictable. Fast random is faster but predictable, uncheck accumulate for an example.");
+			ImGui::SetTooltip("Uploads the material and geometry settings to the GPU");
 		}
 
-		if (ImGui::Button("Reset"))
+		if (ImGui::Button("Reset Accumulator"))
 			m_Renderer.ResetFrameIndex();
 
 		if (ImGui::IsItemHovered())
 		{
 			ImGui::SetTooltip("Resets the accumulated image");
 		}
+
+		ImGui::Separator();
+
+		ImGui::Text("Info:\n\tGraphics API: Vulkan\n\tDispatch threads: 16x16 (256 threads)\n\tRenderer Type: GPU Compute Shader");
 
 		ImGui::End();
 
@@ -146,7 +169,7 @@ public:
 
 		m_ViewportWidth = (u32)ImGui::GetContentRegionAvail().x;
 		m_ViewportHeight = (u32)ImGui::GetContentRegionAvail().y;
-
+		
 		auto image = m_Renderer.GetFinalImage();
 		if (image)
 			ImGui::Image(image->GetDescriptorSet(), { (float)image->GetWidth(), (float)image->GetHeight() },
@@ -181,7 +204,7 @@ private:
 Slate::Application* Slate::CreateApplication(int argc, char** argv)
 {
 	Slate::ApplicationSpecification spec;
-	spec.Name = "RayTracing";
+	spec.Name = "Realtime Raytracing - GPU Compute";
 
 	Slate::Application* app = new Slate::Application(spec);
 	app->PushLayer<ExampleLayer>();

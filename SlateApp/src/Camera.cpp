@@ -109,7 +109,8 @@ float Camera::GetRotationSpeed()
 
 void Camera::RecalculateProjection()
 {
-	m_Projection = glm::perspectiveFov(glm::radians(m_VerticalFOV), (float)m_ViewportWidth, (float)m_ViewportHeight, m_NearClip, m_FarClip);
+	// Vulkan
+	m_Projection = glm::perspectiveRH_ZO(glm::radians(m_VerticalFOV), (float)m_ViewportWidth / (float)m_ViewportHeight, m_NearClip, m_FarClip);
 	m_InverseProjection = glm::inverse(m_Projection);
 }
 

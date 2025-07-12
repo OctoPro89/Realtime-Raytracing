@@ -19,12 +19,14 @@ namespace Slate {
 	{
 	public:
 		Image(std::string_view path);
-		Image(uint32_t width, uint32_t height, ImageFormat format, const void* data = nullptr);
+		Image(uint32_t width, uint32_t height, ImageFormat format, const void* data = nullptr, bool storage = false);
 		~Image();
 
 		void SetData(const void* data);
 
 		VkDescriptorSet GetDescriptorSet() const { return m_DescriptorSet; }
+		VkImage GetHandle() const { return m_Image; }
+		VkImageView GetView() const { return m_ImageView; }
 
 		void Resize(uint32_t width, uint32_t height);
 
@@ -51,6 +53,8 @@ namespace Slate {
 		VkDescriptorSet m_DescriptorSet = nullptr;
 
 		std::string m_Filepath;
+
+		bool m_Storage = false;
 	};
 
 }
